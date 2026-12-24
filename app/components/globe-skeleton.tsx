@@ -1,21 +1,22 @@
 "use client"
 
-// Loading screen drawn as a twin of the real globe: the same dot-matrix coastlines, the
+// Loading screen drawn as a twin of the real globe: the same coastlines, the
 // same camera, and markers dropping in as their locations really come back. Its last
 // frame matches the 3D globe underneath, so the cross-fade reads as the globe waking up
 // rather than one picture swapping for another.
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { landDots, latLngToXYZ } from "@/app/lib/land"
+import { COASTLINES } from "@/app/lib/coastlines"
+import { latLngToXYZ } from "@/app/lib/land"
+import { COAST, LAND, SEA } from "@/app/lib/world-art"
+import { badgeCanvas } from "@/app/lib/animal-art"
+import { BADGE_SIZE, TOUCH_BADGE_SCALE } from "./hotspot"
 import type { PlacementProgress } from "@/app/hooks/use-species-markers"
 
 // Must match the <Canvas> camera in page.tsx and the globe's geometry in globe.tsx
 const CAMERA_Z = 30
 const TAN_HALF_FOV = Math.tan(((12 / 2) * Math.PI) / 180)
 const GLOBE_RADIUS = 2
-const LAND_RADIUS = 2.004
-const LAND_DOT_SIZE = 0.22
-const MARKER_SIZE = 0.08
 const IDLE_SPIN = 0.05 // radians per second, as in globe.tsx
 
 const LAND_SWEEP_MS = 700 // coastlines draw in from the north
@@ -51,7 +52,14 @@ export function GlobeSkeleton({ visible, progress, onMarkersShown }: GlobeSkelet
     return () => clearTimeout(timer)
   }, [visible])
 
-  const land = useMemo(() => landDots(1.4).map(({ lat, lng }) => ({ lat, xyz: latLngToXYZ(lat, lng, LAND_RADIUS) })), [])
+  const land = useMemo(
+    () => COASTLINES.map((ring) => {
+      const points: Array<[number, number, number]> = []
+      for (let i = 0; i < ring.length; i += 2) points.push(latLngToXYZ(ring[i + 1], ring[i], GLOBE_RADIUS))
+      return points
+    }),
+    [],
+  )
 
   useEffect(() => {
     if (!running) return
@@ -61,7 +69,7 @@ export function GlobeSkeleton({ visible, progress, onMarkersShown }: GlobeSkelet
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
     // Touch devices draw larger markers (see hotspot.tsx)
-    const markerScale = window.matchMedia("(pointer: coarse)").matches ? 1.75 : 1
+    const markerScale = window.matchMedia("(pointer: coarse)").matches ? TOUCH_BADGE_SCALE : 1
 
     let width = 0
     let height = 0
@@ -111,8 +119,8 @@ export function GlobeSkeleton({ visible, progress, onMarkersShown }: GlobeSkelet
       // Ocean and atmosphere
       const r = (GLOBE_RADIUS * halfH) / (Math.sqrt(CAMERA_Z ** 2 - GLOBE_RADIUS ** 2) * TAN_HALF_FOV)
       const ocean = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.3, r * 0.1, cx, cy, r)
-      ocean.addColorStop(0, "#124150")
-      ocean.addColorStop(1, "#0a2a35")
+      ocean.addColorStop(0, SEA)
+      ocean.addColorStop(1, "#08262f")
       ctx.fillStyle = ocean
       ctx.beginPath()
       ctx.arc(cx, cy, r, 0, Math.PI * 2)
@@ -123,19 +131,46 @@ export function GlobeSkeleton({ visible, progress, onMarkersShown }: GlobeSkelet
       ctx.arc(cx, cy, r * 1.03, 0, Math.PI * 2)
       ctx.stroke()
 
-      // Land: square points like three.js draws them, sweeping in from the north
-      const sweepLat = reduceMotion ? -90 : 90 - Math.min(1, elapsed / LAND_SWEEP_MS) * 180
+      // Land, uncovered from the north down. Points past the edge of the globe slide to its
+      // rim, so continents that wrap round the side stay closed shapes
       const horizon = (GLOBE_RADIUS * GLOBE_RADIUS) / CAMERA_Z
-      ctx.fillStyle = "#8ff0c4"
-      for (const dot of land) {
-        if (dot.lat < sweepLat) continue
-        const p = project(dot.xyz)
-        if (p.z <= horizon) continue
-        const size = LAND_DOT_SIZE * p.scale * TAN_HALF_FOV
-        ctx.globalAlpha = 0.35 + 0.65 * Math.min(1, p.z / GLOBE_RADIUS)
-        ctx.fillRect(p.sx - size / 2, p.sy - size / 2, size, size)
+      const sweep = reduceMotion ? 1 : Math.min(1, elapsed / LAND_SWEEP_MS)
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(cx, cy, r, 0, Math.PI * 2)
+      ctx.clip()
+      ctx.beginPath()
+      ctx.rect(0, cy - r, W, r * 2 * sweep)
+      ctx.clip()
+      const coast = new Path2D() // only the parts facing us, so the rim isn't outlined
+      ctx.beginPath()
+      for (const ring of land) {
+        const points = ring.map(project)
+        if (points.every((p) => p.z <= horizon)) continue
+        points.forEach((p, i) => {
+          let { sx, sy } = p
+          if (p.z > horizon) {
+            if (i && points[i - 1].z > horizon) coast.lineTo(sx, sy)
+            else coast.moveTo(sx, sy)
+          } else {
+            const dx = sx - cx
+            const dy = sy - cy
+            const reach = r / (Math.hypot(dx, dy) || 1)
+            sx = cx + dx * reach
+            sy = cy + dy * reach
+          }
+          if (i) ctx.lineTo(sx, sy)
+          else ctx.moveTo(sx, sy)
+        })
+        ctx.closePath()
       }
-      ctx.globalAlpha = 1
+      ctx.lineJoin = "round"
+      ctx.lineWidth = r * 0.05
+      ctx.strokeStyle = COAST
+      ctx.stroke(coast)
+      ctx.fillStyle = LAND
+      ctx.fill()
+      ctx.restore()
 
       // Queue newly resolved species; each takes the next free slot
       const current = progressRef.current
@@ -156,22 +191,17 @@ export function GlobeSkeleton({ visible, progress, onMarkersShown }: GlobeSkelet
         if (p.z <= horizon) continue
         const age = now - at
         const pop = reduceMotion ? 1 : Math.min(1, age / 180)
-        const pulse = entry.critical && !reduceMotion ? 1 + Math.sin(now / 333) * 0.15 : 1
-        // Markers are real spheres (world units); land dots above are screen-space points
-        const radius = MARKER_SIZE * markerScale * p.scale * pulse * (0.5 + 0.5 * pop)
-        ctx.globalAlpha = 0.9 * pop
-        ctx.fillStyle = entry.color
-        ctx.beginPath()
-        ctx.arc(p.sx, p.sy, radius, 0, Math.PI * 2)
-        ctx.fill()
+        const radius = (BADGE_SIZE / 2) * markerScale * p.scale * (0.5 + 0.5 * pop)
+        ctx.globalAlpha = pop
+        ctx.drawImage(badgeCanvas(entry.kind, entry.color), p.sx - radius, p.sy - radius, radius * 2, radius * 2)
         // A ping as it lands; critically endangered ones keep pinging, like the real globe
         if (!reduceMotion && (age < PING_MS || entry.critical)) {
           const phase = age < PING_MS ? age / PING_MS : ((now / 1000) * 0.7) % 1
-          ctx.globalAlpha = 0.6 * (1 - phase)
+          ctx.globalAlpha = 0.5 * (1 - phase)
           ctx.strokeStyle = entry.color
-          ctx.lineWidth = Math.max(1, radius * 0.35)
+          ctx.lineWidth = Math.max(1, radius * 0.2)
           ctx.beginPath()
-          ctx.arc(p.sx, p.sy, radius * (1.3 + phase * 1.8), 0, Math.PI * 2)
+          ctx.arc(p.sx, p.sy, radius * (1.05 + phase * 0.7), 0, Math.PI * 2)
           ctx.stroke()
         }
       }

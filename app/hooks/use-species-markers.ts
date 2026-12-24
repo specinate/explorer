@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { latLngToXYZ } from "@/app/lib/land"
+import { animalKind, type AnimalKind } from "@/app/lib/animal-art"
 import { inaturalistAPI, getStatusMarkerColor, type iNaturalistTaxon, type LatLng } from "@/app/lib/inaturalist"
 
 // Where each species' marker goes. Shared by the 3D globe and the flat map, and held by
@@ -13,6 +14,7 @@ export interface SpeciesMarker {
   lat: number
   lng: number
   color: string
+  kind: AnimalKind
   critical: boolean
 }
 
@@ -20,7 +22,7 @@ export interface PlacementProgress {
   total: number
   // Species whose location lookup has finished, in list order; position (on the globe's
   // surface) is null when the species has no wild sighting to place
-  resolved: Array<{ id: number; position: [number, number, number] | null; color: string; critical: boolean }>
+  resolved: Array<{ id: number; position: [number, number, number] | null; color: string; kind: AnimalKind; critical: boolean }>
   done: boolean
 }
 
@@ -78,6 +80,7 @@ export function useSpeciesMarkers(globeSpecies: iNaturalistTaxon[]) {
               id: taxon.id,
               position: latLng ? latLngToXYZ(latLng.lat, latLng.lng, MARKER_RADIUS) : null,
               color: getStatusMarkerColor(status),
+              kind: animalKind(taxon),
               critical: status === "Critically Endangered",
             }
           }),
@@ -120,6 +123,7 @@ export function useSpeciesMarkers(globeSpecies: iNaturalistTaxon[]) {
           lat: latLng.lat,
           lng: latLng.lng,
           color: getStatusMarkerColor(status),
+          kind: animalKind(taxon),
           critical: status === "Critically Endangered",
         }]
       }))

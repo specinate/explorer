@@ -297,8 +297,6 @@ export default function Page() {
               }}
             >
               <Suspense fallback={null}>
-                <ambientLight intensity={0.9} />
-                <directionalLight position={[-10, 8, 6]} intensity={1.6} color="#cfe8ee" />
                 <Globe
                   ref={globeRef}
                   onHotspotClick={handleHotspotClick}

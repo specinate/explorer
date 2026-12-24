@@ -6,7 +6,8 @@ import { Sphere, Html } from "@react-three/drei"
 import * as THREE from "three"
 import { Hotspot } from "./hotspot"
 import { HotspotTooltip } from "./hotspot-tooltip"
-import { landDots, latLngToXYZ } from "@/app/lib/land"
+import { latLngToXYZ } from "@/app/lib/land"
+import { worldCanvas } from "@/app/lib/world-art"
 import { MARKER_RADIUS, type SpeciesMarker } from "@/app/hooks/use-species-markers"
 import { useHoverCard } from "@/app/hooks/use-hover-card"
 
@@ -177,6 +178,21 @@ interface GlobeProps {
   onGlobeLoad?: () => void
 }
 
+const SHADE_VERTEX = `
+  varying vec3 vNormal;
+  void main() {
+    vNormal = normalize(normalMatrix * normal);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+const SHADE_FRAGMENT = `
+  varying vec3 vNormal;
+  void main() {
+    float lit = dot(normalize(vNormal), normalize(vec3(-0.4, 0.45, 0.8)));
+    gl_FragColor = vec4(0.005, 0.02, 0.03, 0.6 * smoothstep(0.75, -0.15, lit));
+  }
+`
+
 const latLngToPosition = (lat: number, lng: number, radius = MARKER_RADIUS) => latLngToXYZ(lat, lng, radius)
 
 export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(
@@ -248,31 +264,28 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(
 
   const hoveredHotspotData = hoveredHotspot ? hotspots.find((h) => h.id === hoveredHotspot) : undefined
 
-  // Land drawn as a dot matrix from real coastlines, so markers sit where the sightings are
-  const landGeometry = useMemo(() => {
-    const dots = landDots(1.4)
-    const positions = new Float32Array(dots.length * 3)
-    dots.forEach(({ lat, lng }, i) => positions.set(latLngToPosition(lat, lng, 2.004), i * 3))
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3))
-    return geometry
-  }, [])
-  useEffect(() => () => landGeometry.dispose(), [landGeometry])
-
+  // The painted world, wrapped round the sphere
+  const gl = useThree((state) => state.gl)
+  const worldTexture = useMemo(() => {
+    const texture = new THREE.CanvasTexture(worldCanvas(Math.min(4096, gl.capabilities.maxTextureSize)))
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.anisotropy = Math.min(8, gl.capabilities.getMaxAnisotropy())
+    return texture
+  }, [gl])
+  useEffect(() => () => worldTexture.dispose(), [worldTexture])
 
   return (
     <group>
       {/* Globe and markers rotate together so markers stay pinned to their locations */}
       <group ref={globeRef}>
-        {/* Ocean */}
         <Sphere args={[2, 64, 64]}>
-          <meshStandardMaterial color="#0c3442" emissive="#071e27" roughness={0.9} metalness={0.05} />
+          <meshBasicMaterial map={worldTexture} toneMapped={false} />
         </Sphere>
 
-        {/* Land */}
-        <points geometry={landGeometry}>
-          <pointsMaterial color="#8ff0c4" size={0.22} sizeAttenuation toneMapped={false} depthWrite={false} />
-        </points>
+        {/* Shading from a light over the viewer's left shoulder, whichever way they turn it */}
+        <Sphere args={[2.004, 64, 64]}>
+          <shaderMaterial transparent depthWrite={false} vertexShader={SHADE_VERTEX} fragmentShader={SHADE_FRAGMENT} />
+        </Sphere>
 
         {/* Atmosphere */}
         <Sphere args={[2.12, 48, 48]}>
@@ -285,6 +298,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(
             key={hotspot.id}
             position={hotspot.position}
             color={hotspot.color}
+            kind={hotspot.kind}
             critical={hotspot.critical}
             isSelected={selectedHotspot === hotspot.id}
             onClick={() => onHotspotClick(hotspot.id)}

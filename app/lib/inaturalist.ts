@@ -30,6 +30,8 @@ export interface iNaturalistTaxon {
   wikipedia_url?: string;
   wikipedia_summary?: string;
   iconic_taxon_name?: string;
+  // Every group the species belongs to, broadest first
+  ancestor_ids?: number[];
   // Kingdom down to genus; only sent with a single taxon's full record (/taxa/:id)
   ancestors?: Array<{
     id: number;

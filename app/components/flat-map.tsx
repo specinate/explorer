@@ -1,10 +1,11 @@
 "use client"
 
 // Flat (equirectangular) view of the same sightings as the 3D globe, for browsers that
-// can't run WebGL. Plain SVG and HTML: x is longitude, y is latitude, both in degrees.
+// can't run WebGL. A picture with HTML markers on top: x is longitude, y is latitude, both in degrees.
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react"
-import { landDots } from "@/app/lib/land"
+import { worldCanvas } from "@/app/lib/world-art"
+import { ANIMAL_ART, badgeInk } from "@/app/lib/animal-art"
 import type { SpeciesMarker } from "@/app/hooks/use-species-markers"
 import { useHoverCard } from "@/app/hooks/use-hover-card"
 import { HotspotTooltip } from "./hotspot-tooltip"
@@ -37,7 +38,8 @@ const WORLD: View = { lng: 0, lat: 0, zoom: 1 }
 const MAX_ZOOM = 12
 const FOCUS_ZOOM = 2.5
 const DRAG_THRESHOLD = 4 // pixels of movement before a press counts as a drag
-const LAND_STEP = 1.4
+const WORLD_CSS_WIDTH = 1024 // size before scaling to the current zoom
+const WORLD_PIXEL_WIDTH = 4096
 // The polar regions are hard to recognise once a flat map has stretched them
 const PLACE_LABELS = [
   { name: "Arctic", lat: 85, lng: 20 },
@@ -190,15 +192,18 @@ export const FlatMap = forwardRef<FlatMapHandle, FlatMapProps>(function FlatMap(
     pointers.current.delete(e.pointerId)
   }
 
+  // Painted once, then handed to whichever element is showing it
+  const paintedRef = useRef<HTMLCanvasElement | null>(null)
+  const worldRef = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return
+    paintedRef.current ??= worldCanvas(WORLD_PIXEL_WIDTH)
+    paintedRef.current.style.cssText = "display:block;width:100%;height:100%"
+    element.replaceChildren(paintedRef.current)
+  }, [])
+
   // Marker whose card was opened by keyboard focus. Losing focus closes only that card: a
   // tapped marker keeps focus too, and its late blur would dismiss a card opened since
   const focusShownRef = useRef<string | null>(null)
-
-  const landPath = useMemo(
-    // Zero-length strokes with round caps draw as dots, keeping all the land in one element
-    () => landDots(LAND_STEP, true).map(({ lat, lng }) => `M${lng.toFixed(2)} ${(-lat).toFixed(2)}h0`).join(""),
-    [],
-  )
 
   const scale = scaleAt(view.zoom, size)
   const toScreen = (lat: number, lng: number) => ({
@@ -228,27 +233,24 @@ export const FlatMap = forwardRef<FlatMapHandle, FlatMapProps>(function FlatMap(
     >
       {scale > 0 && (
         <>
-          <svg width={size.width} height={size.height} className="absolute inset-0" aria-hidden>
-            <g transform={`translate(${size.width / 2} ${size.height / 2}) scale(${scale}) translate(${-view.lng} ${view.lat})`}>
-              <rect x={-180} y={-90} width={360} height={180} fill="#0c3442" />
-              {/* Latitude and longitude every 30 degrees, with the equator and prime meridian brighter */}
-              <g stroke="#5ab4c8" fill="none">
-                {Array.from({ length: 11 }, (_, i) => i * 30 - 150).map((lng) => (
-                  <path key={`lng${lng}`} d={`M${lng} -90V90`} strokeWidth={1} vectorEffect="non-scaling-stroke" opacity={lng === 0 ? 0.35 : 0.12} />
-                ))}
-                {Array.from({ length: 5 }, (_, i) => i * 30 - 60).map((lat) => (
-                  <path key={`lat${lat}`} d={`M-180 ${lat}H180`} strokeWidth={1} vectorEffect="non-scaling-stroke" opacity={lat === 0 ? 0.35 : 0.12} />
-                ))}
-              </g>
-              <path d={landPath} stroke="#8ff0c4" strokeWidth={0.85} strokeLinecap="round" fill="none" />
-            </g>
-          </svg>
+          {/* Moved with a transform rather than redrawn, so panning stays smooth without a GPU */}
+          <div
+            ref={worldRef}
+            className="absolute left-0 top-0 overflow-hidden rounded-[2px]"
+            style={{
+              width: WORLD_CSS_WIDTH,
+              height: WORLD_CSS_WIDTH / 2,
+              transformOrigin: "0 0",
+              transform: `translate(${toScreen(90, -180).left}px, ${toScreen(90, -180).top}px) scale(${(360 * scale) / WORLD_CSS_WIDTH})`,
+            }}
+            aria-hidden
+          />
 
           {PLACE_LABELS.map(({ name, lat, lng }) => (
             <span
               key={name}
               style={toScreen(lat, lng)}
-              className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none rounded bg-[#0c3442]/85 px-1.5 text-[11px] leading-4 text-frost"
+              className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none rounded bg-night/70 px-1.5 text-[11px] leading-4 text-frost"
             >
               {name}
             </span>
@@ -263,7 +265,7 @@ export const FlatMap = forwardRef<FlatMapHandle, FlatMapProps>(function FlatMap(
                 aria-label={marker.critical ? `${marker.name}, critically endangered` : marker.name}
                 aria-pressed={isSelected}
                 style={toScreen(marker.lat, marker.lng)}
-                className="group absolute -translate-x-1/2 -translate-y-1/2 flex h-6 w-6 items-center justify-center rounded-full pointer-coarse:h-10 pointer-coarse:w-10 focus-visible:outline-2 focus-visible:outline-frost"
+                className={`group absolute -translate-x-1/2 -translate-y-1/2 flex h-8 w-8 items-center justify-center rounded-full pointer-coarse:h-10 pointer-coarse:w-10 hover:z-10 ${isSelected ? "z-10" : ""} focus-visible:outline-2 focus-visible:outline-frost`}
                 onClick={(e) => {
                   e.stopPropagation()
                   onHotspotClick(marker.id)
@@ -292,18 +294,22 @@ export const FlatMap = forwardRef<FlatMapHandle, FlatMapProps>(function FlatMap(
               >
                 {marker.critical && (
                   <span
-                    className="absolute h-3 w-3 rounded-full animate-ping motion-reduce:animate-none pointer-coarse:h-4 pointer-coarse:w-4"
+                    className="absolute h-6 w-6 rounded-full opacity-60 animate-ping motion-reduce:hidden"
                     style={{ background: marker.color }}
                     aria-hidden
                   />
                 )}
                 <span
-                  className={`relative h-2.5 w-2.5 rounded-full ring-frost ring-offset-2 ring-offset-night pointer-coarse:h-4 pointer-coarse:w-4 ${
-                    isSelected ? "ring-2" : "group-hover:ring-2"
+                  className={`relative flex shrink-0 items-center justify-center rounded-full border-2 transition-transform motion-reduce:transition-none ${
+                    isSelected ? "h-8 w-8 sm:h-10 sm:w-10 border-white" : "h-6 w-6 sm:h-7 sm:w-7 border-night group-hover:scale-125"
                   }`}
-                  style={{ background: marker.color }}
+                  style={{ background: marker.color, color: badgeInk(marker.color) }}
                   aria-hidden
-                />
+                >
+                  <svg viewBox="0 0 48 48" className="h-[78%] w-[78%]">
+                    <path d={ANIMAL_ART[marker.kind]} fill="currentColor" fillRule="evenodd" />
+                  </svg>
+                </span>
               </button>
             )
           })}
