@@ -17,8 +17,10 @@ interface HotspotModalProps {
   onClose: () => void
   // What we already know about the species (from search or the globe), shown while the rest loads
   preview?: iNaturalistTaxon | null
-  // Closes the profile and turns the globe to this species' marker; omit when it has none
-  onShowOnGlobe?: () => void
+  // Closes the profile and brings this species' marker into view; omit when it has none
+  onShowMarker?: () => void
+  // Which view the marker is on
+  viewName?: "globe" | "map"
 }
 
 interface SpeciesData {
@@ -133,7 +135,7 @@ function RedListScale({ taxon }: { taxon: iNaturalistTaxon }) {
   )
 }
 
-export function HotspotModal({ hotspotId, isOpen, onClose, preview, onShowOnGlobe }: HotspotModalProps) {
+export function HotspotModal({ hotspotId, isOpen, onClose, preview, onShowMarker, viewName = "globe" }: HotspotModalProps) {
   const [speciesData, setSpeciesData] = useState<SpeciesData | null>(null)
   const [failedId, setFailedId] = useState<number | null>(null)
 
@@ -391,21 +393,21 @@ export function HotspotModal({ hotspotId, isOpen, onClose, preview, onShowOnGlob
 
         {/* Actions stay in reach while the profile scrolls */}
         <div className="sticky bottom-0 flex gap-2 px-4 sm:px-5 pt-3 pb-4 bg-linear-to-t from-deep from-70% to-transparent">
-          {onShowOnGlobe && (
+          {onShowMarker && (
             <button
               type="button"
-              onClick={onShowOnGlobe}
+              onClick={onShowMarker}
               className="flex-1 inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-lichen px-4 text-sm font-semibold text-tag-ink hover:brightness-105"
             >
               <Globe2 className="w-4 h-4" aria-hidden />
-              Show on globe
+              Show on {viewName}
             </button>
           )}
           <a
             href={inatUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={`${onShowOnGlobe ? "" : "flex-1"} inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-rule px-4 text-sm font-semibold text-frost hover:bg-frost/5`}
+            className={`${onShowMarker ? "" : "flex-1"} inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-rule px-4 text-sm font-semibold text-frost hover:bg-frost/5`}
           >
             iNaturalist
             <ExternalLink className="w-3.5 h-3.5" aria-hidden />

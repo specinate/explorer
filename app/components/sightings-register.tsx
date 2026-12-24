@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react"
 import { inaturalistAPI, getStatusMarkerColor, IUCN_CODE_BY_STATUS, type iNaturalistTaxon } from "@/app/lib/inaturalist"
 
 interface SightingsRegisterProps {
+  viewName: "globe" | "map"
   species: iNaturalistTaxon[]
   selectedId: number | null
   onSelect: (species: iNaturalistTaxon) => void
@@ -11,7 +12,7 @@ interface SightingsRegisterProps {
 
 // The species currently on the globe. A scrolling list on large screens; on phones it
 // collapses to one swipeable row of chips so it never pushes the globe out of view.
-export function SightingsRegister({ species, selectedId, onSelect }: SightingsRegisterProps) {
+export function SightingsRegister({ viewName, species, selectedId, onSelect }: SightingsRegisterProps) {
   const listRef = useRef<HTMLOListElement>(null)
 
   // Bring the selected species into view, whichever way the list scrolls
@@ -24,11 +25,11 @@ export function SightingsRegister({ species, selectedId, onSelect }: SightingsRe
 
   return (
     <section
-      aria-label="Species on the globe"
+      aria-label={`Species on the ${viewName}`}
       className="flex flex-col min-h-0 overflow-hidden rounded-2xl border border-rule bg-deep"
     >
       <header className="flex items-baseline justify-between px-4 pt-3 pb-2 lg:pt-4 lg:pb-3 border-b border-rule">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-mist">On the globe</span>
+        <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-mist">On the {viewName}</span>
         <span className="font-mono text-xs text-mist tabular-nums">{species.length} species</span>
       </header>
 

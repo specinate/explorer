@@ -3,12 +3,15 @@
 import { Canvas } from "@react-three/fiber"
 import { TrackballControls } from "@react-three/drei"
 import { Suspense, useState, useRef, useEffect } from "react"
-import { Globe, type RotateResult, type PlacementProgress } from "@/app/components/globe"
+import { Globe, type GlobeHandle } from "@/app/components/globe"
+import { GlobeBoundary } from "@/app/components/globe-boundary"
+import { FlatMap, type FlatMapHandle } from "@/app/components/flat-map"
+import { useSpeciesMarkers } from "@/app/hooks/use-species-markers"
 import { SpeciesSearch } from "@/app/components/species-search"
 import { HotspotModal } from "@/app/components/hotspot-modal"
 import { GlobeSkeleton } from "@/app/components/globe-skeleton"
 import type { TrackballControls as TrackballControlsType } from "three-stdlib"
-import { Quaternion } from "three"
+import { Quaternion, WebGLRenderer } from "three"
 import { inaturalistAPI, type iNaturalistTaxon } from "@/app/lib/inaturalist"
 import { SightingsRegister } from "@/app/components/sightings-register"
 import { SpecimenTag } from "@/app/components/specimen-tag"
@@ -19,17 +22,35 @@ import Image from "next/image"
 // this string is byte-identical in each render pass and hydration is unaffected.
 const FOOTER_OWNER = `SpeciNate Conservation LLC.${WATERMARK_MARK}`
 
+// three.js needs WebGL 2; WebGL 1 alone can't run the globe
 function isWebGLAvailable() {
   try {
-    const canvas = document.createElement("canvas")
-    return !!(canvas.getContext("webgl2") || canvas.getContext("webgl"))
+    const gl = document.createElement("canvas").getContext("webgl2")
+    if (!gl) return false
+    // Browsers cap live contexts, so hand this one straight back
+    gl.getExtension("WEBGL_lose_context")?.loseContext()
+    return true
   } catch {
     return false
   }
 }
 
-interface GlobeRef {
-  rotateToHotspot: (hotspotId: string) => Promise<RotateResult>
+type ViewMode = "globe" | "map"
+const VIEW_STORAGE_KEY = "specinate-view"
+
+// Storage can be blocked (managed or private browsers); the choice then lasts for this visit
+function readSavedView(): ViewMode {
+  try {
+    return localStorage.getItem(VIEW_STORAGE_KEY) === "map" ? "map" : "globe"
+  } catch {
+    return "globe"
+  }
+}
+
+function saveView(view: ViewMode) {
+  try {
+    localStorage.setItem(VIEW_STORAGE_KEY, view)
+  } catch {}
 }
 
 // Never hold the globe back longer than this, even if marker lookups are slow
@@ -45,7 +66,7 @@ export default function Page() {
   const [globeSpecies, setGlobeSpecies] = useState<iNaturalistTaxon[]>([])
   const [isGlobeLoaded, setIsGlobeLoaded] = useState(false)
   // The loading screen stays up until it has shown every marker landing (or time runs out)
-  const [placement, setPlacement] = useState<PlacementProgress | null>(null)
+  const { markers, progress: placement, locate } = useSpeciesMarkers(globeSpecies)
   const [markersShown, setMarkersShown] = useState(false)
   const [skeletonTimedOut, setSkeletonTimedOut] = useState(false)
   useEffect(() => {
@@ -53,18 +74,37 @@ export default function Page() {
     return () => clearTimeout(timer)
   }, [])
   const [webGLSupported, setWebGLSupported] = useState<boolean | null>(null)
+  const [viewMode, setViewMode] = useState<ViewMode>("globe")
+  const showGlobe = webGLSupported === true && viewMode === "globe"
+  const showMap = webGLSupported === false || (webGLSupported === true && viewMode === "map")
+  const [mapZoomed, setMapZoomed] = useState(false)
+  const viewName = showMap ? "map" : "globe"
   const controlsRef = useRef<TrackballControlsType>(null)
-  const globeRef = useRef<GlobeRef>(null)
+  const globeRef = useRef<GlobeHandle>(null)
+  const mapRef = useRef<FlatMapHandle>(null)
   const specimenRef = useRef<HTMLElement>(null)
   // Name shown while waiting for a selected species' marker to load
   const [locatingName, setLocatingName] = useState<string | null>(null)
   const selectRequestRef = useRef(0)
 
   useEffect(() => {
-    const supported = isWebGLAvailable()
-    setWebGLSupported(supported)
-    if (!supported) setIsGlobeLoaded(true)
+    setWebGLSupported(isWebGLAvailable())
+    setViewMode(readSavedView())
   }, [])
+
+  const switchView = (view: ViewMode) => {
+    setHoveredHotspot(null)
+    setViewMode(view)
+    saveView(view)
+  }
+
+  // Bring a species' marker into view on whichever of the globe or map is showing
+  const goToMarker = async (hotspotId: string) => {
+    const result = await locate(hotspotId)
+    if (typeof result === "string") return result
+    ;(globeRef.current ?? mapRef.current)?.focusOn(result.lat, result.lng)
+    return "found"
+  }
 
   const handleSpeciesSelect = async (species: iNaturalistTaxon) => {
     setSelectedSpecies(species)
@@ -79,21 +119,20 @@ export default function Page() {
     const hotspotId = `dynamic-${species.id}`
     setSelectedHotspot(hotspotId)
 
-    // Rotate globe to the species marker and show its popup; species with no known
+    // Turn to the species marker and show its popup; species with no known
     // wild location have no marker, so open their details instead
     // (its marker may still be loading, so this can wait on the location lookup)
     const request = ++selectRequestRef.current
-    const pending = globeRef.current?.rotateToHotspot(hotspotId)
     // Only flash the indicator if the lookup is actually slow
     const showTimer = setTimeout(() => {
       if (selectRequestRef.current === request) {
         setLocatingName(species.preferred_common_name || species.name)
       }
     }, 150)
-    const result = pending ? await pending : 'no-marker'
+    const result = await goToMarker(hotspotId)
     clearTimeout(showTimer)
     if (selectRequestRef.current === request) setLocatingName(null)
-    if (result === 'rotated') {
+    if (result === 'found') {
       setHoveredHotspot(hotspotId)
     } else if (result === 'no-marker') {
       setModalHasMarker(false)
@@ -103,6 +142,10 @@ export default function Page() {
 
   // Smoothly move the camera toward/away from the globe, respecting the controls' limits
   const zoomBy = (factor: number) => {
+    if (showMap) {
+      mapRef.current?.zoomBy(1 / factor)
+      return
+    }
     const controls = controlsRef.current
     if (!controls) return
     const camera = controls.object
@@ -121,6 +164,10 @@ export default function Page() {
 
   // Swing back to the starting view: north up, facing the front, default distance
   const resetView = () => {
+    if (showMap) {
+      mapRef.current?.reset()
+      return
+    }
     const controls = controlsRef.current
     if (!controls) return
     const camera = controls.object
@@ -156,13 +203,13 @@ export default function Page() {
   }
 
   // From the profile: close it and bring the species' marker into view
-  const showOnGlobe = async () => {
+  const showMarker = async () => {
     if (!selectedSpecies) return
     const hotspotId = `dynamic-${selectedSpecies.id}`
     setIsModalOpen(false)
     document.querySelector(".globe-container")?.scrollIntoView({ behavior: "smooth", block: "center" })
-    const result = await globeRef.current?.rotateToHotspot(hotspotId)
-    if (result === "rotated") setHoveredHotspot(hotspotId)
+    const result = await goToMarker(hotspotId)
+    if (result === "found") setHoveredHotspot(hotspotId)
   }
 
   // Open with a species on the tag: the first critically endangered one on the globe
@@ -194,7 +241,7 @@ export default function Page() {
             </div>
           </div>
           <div className="w-full lg:w-auto lg:max-w-lg">
-            <SpeciesSearch onSelectHotspot={handleSpeciesSelect} onGlobeSpecies={setGlobeSpecies} />
+            <SpeciesSearch onSelectHotspot={handleSpeciesSelect} onGlobeSpecies={setGlobeSpecies} viewName={viewName} />
           </div>
         </header>
 
@@ -202,6 +249,7 @@ export default function Page() {
         <div className="flex-1 min-h-0 flex flex-col gap-3 lg:grid lg:grid-cols-[270px_minmax(0,1fr)_320px] xl:grid-cols-[290px_minmax(0,1fr)_340px]">
           <div className="order-2 lg:order-none min-h-0 flex flex-col">
             <SightingsRegister
+              viewName={viewName}
               species={globeSpecies}
               selectedId={selectedSpecies?.id ?? null}
               onSelect={handleSpeciesSelect}
@@ -211,18 +259,19 @@ export default function Page() {
           {/* Globe */}
           {/* `isolate` keeps the marker card's huge z-index inside the globe, so it can't cover the search dropdown */}
           <section className="globe-container isolate order-1 lg:order-none relative overflow-hidden rounded-2xl border border-rule bg-[radial-gradient(circle_at_50%_45%,#10303c_0%,transparent_62%)] h-[min(100vw,62vh)] min-h-[320px] max-h-[560px] lg:h-auto lg:max-h-none lg:min-h-0">
-            {webGLSupported === false ? (
-              <div className="absolute inset-0 flex items-center justify-center p-6">
-                <div className="max-w-md text-center space-y-3 rounded-xl border border-rule bg-deep p-6">
-                  <h2 className="font-display text-lg font-bold">3D globe unavailable</h2>
-                  <p className="text-sm text-mist leading-relaxed">
-                    Your browser couldn&apos;t start WebGL, which the globe needs. Try enabling hardware
-                    acceleration in your browser settings, updating your graphics drivers, or using a
-                    different browser. You can still search for species above.
-                  </p>
-                </div>
-              </div>
-            ) : webGLSupported && (
+            {showMap && (
+              <FlatMap
+                ref={mapRef}
+                markers={markers}
+                selectedHotspot={selectedHotspot}
+                hoveredHotspot={hoveredHotspot}
+                onHotspotClick={handleHotspotClick}
+                onHotspotHover={setHoveredHotspot}
+                onZoomedChange={setMapZoomed}
+              />
+            )}
+            {showGlobe && (
+            <GlobeBoundary onError={() => setWebGLSupported(false)}>
             <Canvas
               camera={{ position: [0, 0, 30], fov: 12 }}
               style={{ touchAction: 'none' }}
@@ -230,6 +279,22 @@ export default function Page() {
               performance={{ min: 0.5 }}
               // Tapping empty globe dismisses the marker card (touch has no "pointer leave")
               onPointerMissed={() => setHoveredHotspot(null)}
+              // The renderer is created asynchronously, out of the error boundary's reach
+              gl={(defaults) => {
+                try {
+                  return new WebGLRenderer(defaults)
+                } catch (error) {
+                  setWebGLSupported(false)
+                  throw error
+                }
+              }}
+              onCreated={({ gl }) => {
+                const canvas = gl.domElement
+                canvas.addEventListener("webglcontextlost", () => {
+                  // Also fires as the globe is torn down, once its canvas has left the page
+                  if (canvas.isConnected) setWebGLSupported(false)
+                })
+              }}
             >
               <Suspense fallback={null}>
                 <ambientLight intensity={0.9} />
@@ -240,9 +305,8 @@ export default function Page() {
                   selectedHotspot={selectedHotspot}
                   onHotspotHover={setHoveredHotspot}
                   hoveredHotspot={hoveredHotspot}
-                  globeSpecies={globeSpecies}
+                  markers={markers}
                   onGlobeLoad={() => setIsGlobeLoaded(true)}
-                  onPlacementProgress={setPlacement}
                 />
                 {/* Trackball rather than orbit controls so the globe tumbles freely over the poles */}
                 <TrackballControls
@@ -263,21 +327,51 @@ export default function Page() {
                 />
               </Suspense>
             </Canvas>
+            </GlobeBoundary>
             )}
 
             {/* Spinning wireframe in the globe's place until it's ready, then fades out */}
             <GlobeSkeleton
-              visible={!isGlobeLoaded || (webGLSupported !== false && !markersShown && !skeletonTimedOut)}
+              visible={!showMap && (!isGlobeLoaded || (!markersShown && !skeletonTimedOut))}
               progress={placement}
               onMarkersShown={() => setMarkersShown(true)}
             />
+
+            {/* Switch views, for devices where the globe runs but too slowly to use */}
+            {webGLSupported && (
+              <div role="group" aria-label="View" className="absolute top-3 right-3 z-10 flex rounded-xl overflow-hidden border border-rule bg-deep/85 backdrop-blur-md divide-x divide-rule">
+                {(["globe", "map"] as const).map((view) => (
+                  <button
+                    key={view}
+                    type="button"
+                    aria-pressed={viewMode === view}
+                    onClick={() => switchView(view)}
+                    className={`h-10 px-3.5 text-sm font-medium transition-colors ${viewMode === view ? "bg-frost/15 text-frost" : "text-mist hover:bg-frost/10"}`}
+                  >
+                    {view === "globe" ? "Globe" : "Map"}
+                  </button>
+                ))}
+              </div>
+            )}
+            {webGLSupported === false && (
+              <p className="absolute top-3 right-3 z-10 pointer-events-none rounded-lg bg-night/70 px-2 py-1 text-[11px] text-mist">
+                Flat map: 3D isn&apos;t available on this device
+              </p>
+            )}
+
+            {/* The globe has its own loading screen; the map just says what it's waiting for */}
+            {showMap && !placement?.done && !locatingName && (
+              <p role="status" className="absolute top-16 sm:top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none px-4 py-2 rounded-full border border-rule bg-deep/90 text-sm text-frost">
+                Placing sightings&hellip;
+              </p>
+            )}
 
             {/* Shown while a selected species' marker is still loading */}
             {locatingName && (
               <div
                 role="status"
                 aria-live="polite"
-                className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-4 py-2 rounded-full border border-rule bg-deep/90 backdrop-blur-md text-sm text-frost shadow-lg max-w-[calc(100%-2rem)]"
+                className="absolute top-16 sm:top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-4 py-2 rounded-full border border-rule bg-deep/90 backdrop-blur-md text-sm text-frost shadow-lg max-w-[calc(100%-2rem)]"
               >
                 <span className="w-4 h-4 shrink-0 rounded-full border-2 border-rule border-t-iucn-lc animate-spin" aria-hidden />
                 <span className="truncate">Locating {locatingName}&hellip;</span>
@@ -285,7 +379,7 @@ export default function Page() {
             )}
 
             {/* Red List legend */}
-            <ul className="absolute top-3 left-3 z-10 hidden sm:flex flex-col gap-1 pointer-events-none text-[11px] text-mist" aria-label="Marker colours">
+            <ul className="absolute top-3 left-3 z-10 hidden sm:flex flex-col gap-1 pointer-events-none text-[11px] text-mist rounded-lg bg-night/70 px-2 py-1.5 -ml-2 -mt-1.5" aria-label="Marker colours">
               {[
                 ["CR", "Critically endangered", "bg-iucn-cr"],
                 ["EN", "Endangered", "bg-iucn-en"],
@@ -302,7 +396,7 @@ export default function Page() {
             </ul>
 
             {/* Zoom, reset and help */}
-            {webGLSupported && (
+            {webGLSupported !== null && (
               <div className="absolute bottom-3 right-3 z-10 flex flex-col rounded-xl overflow-hidden border border-rule bg-deep/85 backdrop-blur-md divide-y divide-rule">
                 <button type="button" aria-label="Zoom in" onClick={() => zoomBy(0.7)} className={ctrlBtn}>+</button>
                 <button type="button" aria-label="Zoom out" onClick={() => zoomBy(1 / 0.7)} className={ctrlBtn}>&minus;</button>
@@ -315,9 +409,11 @@ export default function Page() {
             )}
 
             <div className="absolute bottom-3 left-3 z-10 flex flex-col items-start gap-2 max-w-[calc(100%-5rem)]">
-              <p className="pointer-events-none text-xs text-mist">
+              <p className="pointer-events-none rounded-lg bg-night/70 px-2 py-1 -ml-2 text-xs text-mist">
                 <span className="lg:hidden">Tap a point to learn more</span>
-                <span className="hidden lg:inline">Drag to turn · scroll or pinch to zoom · tap a point</span>
+                <span className="hidden lg:inline">{showGlobe && "Drag to turn · "}
+                  {showMap && mapZoomed && "Drag to move · "}
+                  {showMap && !mapZoomed ? "Scroll" : "scroll"} or pinch to zoom · tap a point</span>
               </p>
               {/* Below lg the species card sits under the globe, out of sight; this points to it */}
               {selectedSpecies && (
@@ -356,7 +452,8 @@ export default function Page() {
       <HotspotModal
         hotspotId={selectedSpecies ? `dynamic-${selectedSpecies.id}` : selectedHotspot}
         preview={selectedSpecies}
-        onShowOnGlobe={modalHasMarker && webGLSupported ? showOnGlobe : undefined}
+        onShowMarker={modalHasMarker ? showMarker : undefined}
+        viewName={viewName}
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
       />

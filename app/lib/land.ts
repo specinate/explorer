@@ -60,11 +60,12 @@ function inRing(lng: number, lat: number, ring: Array<[number, number]>) {
 }
 
 // Evenly spaced points over land: rows every `step` degrees of latitude, with the
-// longitude spacing widened toward the poles so dots stay roughly equidistant
-export function landDots(step = 1.6): Array<{ lat: number; lng: number }> {
+// longitude spacing widened toward the poles so dots stay roughly equidistant on a sphere.
+// `flat` keeps the spacing constant instead, which is what looks even on a flat map
+export function landDots(step = 1.6, flat = false): Array<{ lat: number; lng: number }> {
   const dots: Array<{ lat: number; lng: number }> = []
   for (let lat = -88; lat <= 88; lat += step) {
-    const lngStep = step / Math.max(0.15, Math.cos((lat * Math.PI) / 180))
+    const lngStep = flat ? step : step / Math.max(0.15, Math.cos((lat * Math.PI) / 180))
     for (let lng = -180; lng < 180; lng += lngStep) {
       if (LAND.some((ring) => inRing(lng, lat, ring))) dots.push({ lat, lng })
     }

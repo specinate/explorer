@@ -120,6 +120,7 @@ SpeciNate Species Explorer transforms complex conservation data into an engaging
 - Explore Earth from multiple angles
 - Zoom in/out to see different levels of detail
 - Smooth, intuitive navigation
+- **Flat Map Fallback**: The same sightings on a 2D map, shown automatically when a browser can't run WebGL 2 and available any time from the Globe / Map switch
 
 ### **Conservation Hotspots**
 - **Critical** (Red): Immediate action required

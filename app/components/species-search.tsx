@@ -8,6 +8,7 @@ import { inaturalistAPI, type iNaturalistTaxon } from "@/app/lib/inaturalist"
 interface SpeciesSearchProps {
   onSelectHotspot: (species: iNaturalistTaxon) => void
   onGlobeSpecies: (species: iNaturalistTaxon[]) => void
+  viewName: "globe" | "map"
 }
 
 // `value` is passed straight to searchSpecies as comma-separated IUCN codes.
@@ -40,7 +41,7 @@ const PAGE_SIZE = 20
 
 const compactNumber = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 })
 
-export function SpeciesSearch({ onSelectHotspot, onGlobeSpecies }: SpeciesSearchProps) {
+export function SpeciesSearch({ onSelectHotspot, onGlobeSpecies, viewName }: SpeciesSearchProps) {
   const [query, setQuery] = useState("")
   // Open on threatened species so the globe leads with the animals that need attention
   const [statusFilter, setStatusFilter] = useState("CR,EN,VU")
@@ -173,9 +174,9 @@ export function SpeciesSearch({ onSelectHotspot, onGlobeSpecies }: SpeciesSearch
   const totalLabel = results.length >= 100 ? "100+" : results.length
   const listHeading = trimmedQuery
     ? visibleResults.length < results.length || results.length >= 100
-      ? `Showing ${visibleResults.length} of ${totalLabel} for “${trimmedQuery}” · on the globe`
-      : `${results.length} ${results.length === 1 ? "result" : "results"} for “${trimmedQuery}” · on the globe`
-    : `${visibleResults.length} most observed species · on the globe`
+      ? `Showing ${visibleResults.length} of ${totalLabel} for “${trimmedQuery}” · on the ${viewName}`
+      : `${results.length} ${results.length === 1 ? "result" : "results"} for “${trimmedQuery}” · on the ${viewName}`
+    : `${visibleResults.length} most observed species · on the ${viewName}`
 
   return (
     <div ref={containerRef} className="w-full lg:w-96 pointer-events-auto relative z-50 min-w-0">

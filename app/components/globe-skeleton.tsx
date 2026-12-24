@@ -7,7 +7,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { landDots, latLngToXYZ } from "@/app/lib/land"
-import type { PlacementProgress } from "./globe"
+import type { PlacementProgress } from "@/app/hooks/use-species-markers"
 
 // Must match the <Canvas> camera in page.tsx and the globe's geometry in globe.tsx
 const CAMERA_Z = 30

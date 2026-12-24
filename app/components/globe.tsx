@@ -1,13 +1,14 @@
 "use client"
 
-import { useRef, forwardRef, useImperativeHandle, useState, useEffect, useMemo } from "react"
+import { useRef, forwardRef, useImperativeHandle, useEffect, useMemo } from "react"
 import { useFrame, useThree } from "@react-three/fiber"
 import { Sphere, Html } from "@react-three/drei"
 import * as THREE from "three"
 import { Hotspot } from "./hotspot"
 import { HotspotTooltip } from "./hotspot-tooltip"
 import { landDots, latLngToXYZ } from "@/app/lib/land"
-import { inaturalistAPI, getStatusMarkerColor, type iNaturalistTaxon } from "@/app/lib/inaturalist"
+import { MARKER_RADIUS, type SpeciesMarker } from "@/app/hooks/use-species-markers"
+import { useHoverCard } from "@/app/hooks/use-hover-card"
 
 // Commented out static hotspots - now using only iNaturalist data
 /*
@@ -162,11 +163,9 @@ export const HOTSPOT_DATA: Record<
   },
 }
 
-interface GlobeRef {
-  // Resolves once the marker's location is known: 'rotated' when the globe turns to it,
-  // 'no-marker' when the species has no mappable sighting, 'superseded' if another
-  // selection came in first
-  rotateToHotspot: (hotspotId: string) => Promise<RotateResult>
+export interface GlobeHandle {
+  // Swings the camera round until this location faces it
+  focusOn: (lat: number, lng: number) => void
 }
 
 interface GlobeProps {
@@ -174,34 +173,14 @@ interface GlobeProps {
   selectedHotspot: string | null
   onHotspotHover: (id: string | null) => void
   hoveredHotspot: string | null
-  globeSpecies: iNaturalistTaxon[]
+  markers: SpeciesMarker[]
   onGlobeLoad?: () => void
-  // Reports markers as they're placed, so the loading screen can show real progress
-  onPlacementProgress?: (progress: PlacementProgress) => void
 }
-
-export interface PlacementProgress {
-  total: number
-  // Species whose location lookup has finished, in list order; position is null when
-  // the species has no wild sighting to place
-  resolved: Array<{ id: number; position: [number, number, number] | null; color: string; critical: boolean }>
-  done: boolean
-}
-
-export type RotateResult = 'rotated' | 'no-marker' | 'superseded'
-
-const MARKER_RADIUS = 2.1
 
 const latLngToPosition = (lat: number, lng: number, radius = MARKER_RADIUS) => latLngToXYZ(lat, lng, radius)
 
-// Upper bound on markers; the search list adds species 20 at a time via "Show more"
-const MAX_MARKERS = 100
-const BULK_BATCH_SIZE = 20
-// Parallel per-species lookups for species the bulk request missed
-const LOOKUP_CONCURRENCY = 4
-
-export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
-  { onHotspotClick, selectedHotspot, onHotspotHover, hoveredHotspot, globeSpecies, onGlobeLoad, onPlacementProgress },
+export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(
+  { onHotspotClick, selectedHotspot, onHotspotHover, hoveredHotspot, markers, onGlobeLoad },
   ref,
 ) {
   const globeRef = useRef<THREE.Group>(null)
@@ -213,53 +192,13 @@ export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
     fromUp: THREE.Vector3
     progress: number
   } | null>(null)
-  const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null)
-  // Short grace period before hiding, so the pointer can travel from the marker onto the card
-  const hideTimeoutRef = useRef<NodeJS.Timeout | null>(null)
-  const cancelHide = () => {
-    if (hideTimeoutRef.current) {
-      clearTimeout(hideTimeoutRef.current)
-      hideTimeoutRef.current = null
-    }
-  }
-  const scheduleHide = () => {
-    cancelHide()
-    hideTimeoutRef.current = setTimeout(() => onHotspotHover(null), 250)
-  }
-  
-  // Cleanup timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (hoverTimeoutRef.current) {
-        clearTimeout(hoverTimeoutRef.current)
-      }
-      if (hideTimeoutRef.current) {
-        clearTimeout(hideTimeoutRef.current)
-      }
-    }
-  }, [])
-  
-  const [dynamicHotspots, setDynamicHotspots] = useState<Array<{
-    id: string
-    name: string
-    position: [number, number, number]
-    color: string
-    critical: boolean
-    species: string
-    taxon: iNaturalistTaxon
-  }>>([])
+  const { scheduleShow, scheduleHide, cancelHide } = useHoverCard(onHotspotHover)
 
-  const progressRef = useRef(onPlacementProgress)
-  useEffect(() => {
-    progressRef.current = onPlacementProgress
-  }, [onPlacementProgress])
-
-  // Where each species' marker sits (null = no wild sighting with coordinates, so no marker).
-  // Kept across searches and "Show more" so nothing is fetched twice
-  const placementsRef = useRef(new Map<number, [number, number, number] | null>())
-
-  // A selection waiting on its marker's location to load
-  const pendingRotationRef = useRef<{ id: string; resolve: (r: RotateResult) => void } | null>(null)
+  // Positions keep their identity between renders, so the scene isn't touched needlessly
+  const hotspots = useMemo(
+    () => markers.map((marker) => ({ ...marker, position: latLngToPosition(marker.lat, marker.lng) })),
+    [markers],
+  )
 
   const rotateToPosition = (position: [number, number, number]) => {
     // Swing the camera round the globe until the marker faces it; works from any viewing
@@ -276,114 +215,6 @@ export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
     }
   }
 
-  // Settle a waiting selection once placements are known (or loading failed)
-  const settlePendingRotation = (loadedIds: Set<number>, failed = false) => {
-    const pending = pendingRotationRef.current
-    if (!pending) return
-    const taxonId = Number(pending.id.replace('dynamic-', ''))
-    const position = placementsRef.current.get(taxonId)
-    if (position) {
-      rotateToPosition(position)
-      pending.resolve('rotated')
-    } else if (failed || !loadedIds.has(taxonId) || position === null) {
-      pending.resolve('no-marker')
-    } else {
-      return
-    }
-    pendingRotationRef.current = null
-  }
-
-  // Create hotspots from search results
-  useEffect(() => {
-    let cancelled = false
-
-    const createHotspotsFromSpecies = async () => {
-      try {
-        await placeSpecies()
-      } catch (error) {
-        console.error('Failed to place species markers:', error)
-        if (!cancelled) {
-          settlePendingRotation(new Set(), true)
-          progressRef.current?.({ total: 0, resolved: [], done: true })
-        }
-      }
-    }
-
-    const placeSpecies = async () => {
-      const species = globeSpecies.slice(0, MAX_MARKERS)
-      const placements = placementsRef.current
-      const missingIds = species.map((taxon) => taxon.id).filter((id) => !placements.has(id))
-
-      const report = (done = false) => {
-        if (cancelled) return
-        progressRef.current?.({
-          total: species.length,
-          done,
-          resolved: species.filter((taxon) => placements.has(taxon.id)).map((taxon) => {
-            const status = inaturalistAPI.getIUCNStatus(taxon)
-            return {
-              id: taxon.id,
-              position: placements.get(taxon.id) ?? null,
-              color: getStatusMarkerColor(status),
-              critical: status === 'Critically Endangered',
-            }
-          }),
-        })
-      }
-      report()
-
-      // One bulk request covers most species, but it returns the newest sightings across
-      // all of them, so common species can crowd out rare ones
-      const unplaced: number[] = []
-      for (let i = 0; i < missingIds.length; i += BULK_BATCH_SIZE) {
-        const batch = missingIds.slice(i, i + BULK_BATCH_SIZE)
-        const batchPlacements = await inaturalistAPI.getBulkSpeciesPlacements(batch)
-        for (const id of batch) {
-          const latLng = batchPlacements[id]
-          if (latLng) {
-            placements.set(id, latLngToPosition(latLng.lat, latLng.lng))
-          } else {
-            unplaced.push(id)
-          }
-        }
-        report()
-      }
-
-      // Look the crowded-out species up individually, a few at a time
-      const queue = [...unplaced]
-      await Promise.all(Array.from({ length: LOOKUP_CONCURRENCY }, async () => {
-        for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-          const latLng = await inaturalistAPI.getSpeciesPlacement(id)
-          placements.set(id, latLng ? latLngToPosition(latLng.lat, latLng.lng) : null)
-          report()
-        }
-      }))
-
-      if (cancelled) return
-      report(true)
-
-      setDynamicHotspots(species.flatMap((taxon) => {
-        const position = placements.get(taxon.id)
-        if (!position) return []
-        return [{
-          id: `dynamic-${taxon.id}`,
-          name: taxon.preferred_common_name || taxon.name,
-          position,
-          color: getStatusMarkerColor(inaturalistAPI.getIUCNStatus(taxon)),
-          critical: inaturalistAPI.getIUCNStatus(taxon) === 'Critically Endangered',
-          species: taxon.name,
-          taxon,
-        }]
-      }))
-      settlePendingRotation(new Set(species.map((taxon) => taxon.id)))
-    }
-
-    createHotspotsFromSpecies()
-    return () => {
-      cancelled = true
-    }
-  }, [globeSpecies])
-
   // Notify parent once the globe has drawn its first frame
   const hasNotifiedLoad = useRef(false)
   useFrame(() => {
@@ -394,23 +225,7 @@ export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
   })
 
   useImperativeHandle(ref, () => ({
-    rotateToHotspot: (hotspotId: string) => {
-      pendingRotationRef.current?.resolve('superseded')
-      pendingRotationRef.current = null
-      const hotspot = dynamicHotspots.find((h) => h.id === hotspotId)
-      if (hotspot) {
-        rotateToPosition(hotspot.position)
-        return Promise.resolve<RotateResult>('rotated')
-      }
-      const taxonId = Number(hotspotId.replace('dynamic-', ''))
-      if (placementsRef.current.get(taxonId) === null) {
-        return Promise.resolve<RotateResult>('no-marker')
-      }
-      // Marker still loading; settled when the placement effect finishes
-      return new Promise<RotateResult>((resolve) => {
-        pendingRotationRef.current = { id: hotspotId, resolve }
-      })
-    },
+    focusOn: (lat, lng) => rotateToPosition(latLngToPosition(lat, lng)),
   }))
 
   useFrame((state, delta) => {
@@ -431,7 +246,7 @@ export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
     }
   })
 
-  const hoveredHotspotData = hoveredHotspot ? dynamicHotspots.find((h) => h.id === hoveredHotspot) : undefined
+  const hoveredHotspotData = hoveredHotspot ? hotspots.find((h) => h.id === hoveredHotspot) : undefined
 
   // Land drawn as a dot matrix from real coastlines, so markers sit where the sightings are
   const landGeometry = useMemo(() => {
@@ -465,7 +280,7 @@ export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
         </Sphere>
 
         {/* Dynamic hotspots from search results */}
-        {dynamicHotspots.map((hotspot) => (
+        {hotspots.map((hotspot) => (
           <Hotspot
             key={hotspot.id}
             position={hotspot.position}
@@ -473,25 +288,8 @@ export const Globe = forwardRef<GlobeRef, GlobeProps>(function Globe(
             critical={hotspot.critical}
             isSelected={selectedHotspot === hotspot.id}
             onClick={() => onHotspotClick(hotspot.id)}
-            onPointerOver={() => {
-              cancelHide()
-              // Clear any existing timeout
-              if (hoverTimeoutRef.current) {
-                clearTimeout(hoverTimeoutRef.current)
-              }
-              // Set a new timeout for hover
-              hoverTimeoutRef.current = setTimeout(() => {
-                onHotspotHover(hotspot.id)
-              }, 150) // 150ms delay
-            }}
-            onPointerOut={() => {
-              // Cancel a pending show, then hide unless the pointer reaches the card
-              if (hoverTimeoutRef.current) {
-                clearTimeout(hoverTimeoutRef.current)
-                hoverTimeoutRef.current = null
-              }
-              scheduleHide()
-            }}
+            onPointerOver={() => scheduleShow(hotspot.id)}
+            onPointerOut={scheduleHide}
           />
         ))}
 
